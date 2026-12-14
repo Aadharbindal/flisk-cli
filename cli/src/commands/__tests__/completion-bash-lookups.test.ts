@@ -58,6 +58,33 @@ describe("flisk completion bash lookups", () => {
   it("spawns only flisk resources for a resource positional", () => {
     expect(tabPress(script, ["flisk", "logs", ""], dir)).toEqual(["resources --json"]);
   });
+
+  it("runs the stacks and resources lookups of a stacks-and-resources positional in parallel", () => {
+    const shim = join(dir, "flisk");
+    const events = join(dir, "events.txt");
+    // Each call logs its start, sleeps, then logs its end. Parallel lookups both start before either ends.
+    writeFileSync(
+      shim,
+      `#!/bin/sh\necho "start $1" >> "${events}"\nsleep 0.5\necho "end $1" >> "${events}"\necho '{"data":{"stacks":[],"resources":[]}}'\n`,
+    );
+    chmodSync(shim, 0o755);
+    const scriptPath = join(dir, "completion.bash");
+    writeFileSync(scriptPath, script);
+    execFileSync(
+      "bash",
+      [
+        "-c",
+        `source "${scriptPath}"; COMP_WORDS=(flisk up ''); COMP_CWORD=2; _flisk_completions`,
+      ],
+      { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } },
+    );
+    const lines = readFileSync(events, "utf-8").trim().split("\n");
+    expect(lines.slice(0, 2).every((line) => line.startsWith("start "))).toBe(true);
+    expect(lines.filter((line) => line.startsWith("start ")).sort()).toEqual([
+      "start resources",
+      "start stacks",
+    ]);
+  });
 });
 
 describe("flisk completion powershell lookups", () => {

@@ -28,7 +28,7 @@ function bashPositionalWords(entry) {
         case "resources":
             return "$(_flisk_resources)";
         case "stacks-and-resources":
-            return "$(_flisk_stacks) $(_flisk_resources)";
+            return "$(_flisk_stacks_and_resources)";
         case "commands":
             return `\${commands}`;
         case "hosts":
@@ -87,6 +87,17 @@ _flisk_stacks() {
 
 _flisk_resources() {
     ${JSON_RESOURCES}
+}
+
+# The stacks and the resources together. The two lookups run in parallel, so a positional that takes both waits for the slower one, not for both.
+_flisk_stacks_and_resources() {
+    local dir
+    dir="$(mktemp -d)" || return
+    ( _flisk_stacks > "$dir/stacks" ) &
+    ( _flisk_resources > "$dir/resources" ) &
+    wait
+    cat "$dir/stacks" "$dir/resources" 2>/dev/null
+    rm -rf "$dir"
 }
 
 _flisk_completions() {

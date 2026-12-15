@@ -72,6 +72,7 @@ describe.skipIf(!HAS_BASH)("bash completion project lookups (#892)", () => {
     for (const words of [
       ["flisk", ""],
       ["flisk", "up", "--"],
+      ["flisk", "doctor", "--"],
       ["flisk", "config", ""],
       ["flisk", "resource", "--type", ""],
       ["flisk", "down", ""],
@@ -101,6 +102,28 @@ describe.skipIf(!HAS_BASH)("bash completion project lookups (#892)", () => {
     const only = bashTab(script, ["flisk", "up", "--only", ""], callLog);
     expect(only.offered).toEqual(["orders-api"]);
     expect(only.calls).toEqual(["resources --json"]);
+  });
+
+  it("starts the two lookups of flisk up at the same time", async () => {
+    // Each fake lookup waits for the other one to start, so a sequential script would never finish.
+    const script = (await renderCompletion("bash")).replace(
+      "_flisk_completions() {",
+      `_flisk_wait_for() { local i; for i in $(seq 1 50); do grep -q "$1" "$CALL_LOG" && return 0; sleep 0.1; done; return 1; }
+_flisk_stacks() { printf 'stacks\\n' >> "$CALL_LOG"; _flisk_wait_for resources && printf 'core\\n'; }
+_flisk_resources() { printf 'resources\\n' >> "$CALL_LOG"; _flisk_wait_for stacks && printf 'orders-api\\n'; }
+_flisk_completions() {`,
+    );
+    writeFileSync(callLog, "");
+    const probe = `${script}
+CALL_LOG=${JSON.stringify(callLog)}
+COMP_WORDS=(flisk up "")
+COMP_CWORD=2
+_flisk_completions
+printf '%s\\n' "\${COMPREPLY[*]}"
+`;
+    const result = spawnSync("bash", ["-s"], { input: probe, encoding: "utf-8", timeout: 20_000 });
+
+    expect(result.stdout.trim().split(/\s+/).sort()).toEqual(["core", "orders-api"]);
   });
 
   it("lists the stacks and the resources once each for flisk up", async () => {

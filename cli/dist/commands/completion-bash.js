@@ -28,7 +28,8 @@ function bashPositionalWords(entry) {
         case "resources":
             return `$(_flisk_resources)`;
         case "stacks-and-resources":
-            return `$(_flisk_stacks) $(_flisk_resources)`;
+            // Both lookups start at once; cat prints the stacks, then the resources (#892).
+            return `$(cat <(_flisk_stacks) <(_flisk_resources))`;
         case "commands":
             return `\${commands}`;
         case "hosts":

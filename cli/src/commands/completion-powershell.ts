@@ -154,11 +154,19 @@ ${POWERSHELL_TYPE}
 
 ${typeValueBlocks}
 
-  # The stacks and the resources of the current project.
+  # The stacks and the resources of the current project. Each list starts a flisk process, so a
+  # list is read only when this Tab offers it (#892).
+  $kind = ''
+  # A word that starts with - completes a flag, never the positional argument.
+  if ($positional.Contains($commandPath) -and $wordToComplete -notlike '-*') { $kind = $positional[$commandPath] }
+  $needsStacks = $previous -eq '--stack' -or $kind -eq 'stacks' -or $kind -eq 'stacks-and-resources'
+  $needsResources = $previous -eq '--only' -or $kind -eq 'resources' -or $kind -eq 'stacks-and-resources'
   $stacks = @()
   $resources = @()
-  if ($previous -eq '--stack' -or $previous -eq '--only' -or $positional.Contains($commandPath)) {
+  if ($needsStacks) {
     try { $stacks = (flisk stacks --json | ConvertFrom-Json).data.stacks.name } catch { }
+  }
+  if ($needsResources) {
     try { $resources = (flisk resources --json | ConvertFrom-Json).data.resources.name } catch { }
   }
 

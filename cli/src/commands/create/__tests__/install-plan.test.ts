@@ -201,7 +201,8 @@ describe("installServices", () => {
       await installServices(dir, localApp, [
         { dir: "web", install: `${process.execPath} --version`, run: "npm run dev" },
       ]);
-      expect(log.mock.calls.map((call) => String(call[0]))).toEqual(["done"]);
+      // Installs can run at the same time, so each result line names its service (#885).
+      expect(log.mock.calls.map((call) => String(call[0]))).toEqual(["  web: done"]);
     } finally {
       write.mockRestore();
       log.mockRestore();

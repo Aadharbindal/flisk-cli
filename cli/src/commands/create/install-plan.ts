@@ -6,7 +6,7 @@
  * steps, claims the project folder, then installs and starts what the generators wrote.
  */
 
-import { type StdioOptions, spawnSync } from "node:child_process";
+import { type StdioOptions, spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import chalk from "chalk";
@@ -362,6 +362,123 @@ export async function resolveStartIntent(
   }
 }
 
+/** How often the local install prints which services are still installing. */
+const INSTALL_PROGRESS_INTERVAL_MS = 10_000;
+
+/** The result of one local service install. */
+interface LocalInstallRun {
+  dir: string;
+  label: string;
+  ok: boolean;
+  output: string;
+}
+
+/** Runs one install command without blocking the event loop, so other installs and the status line keep going. */
+function runInstall(
+  exe: string,
+  args: readonly string[],
+  cwd: string,
+): Promise<{ ok: boolean; output: string }> {
+  return new Promise((resolve) => {
+    const chunks: string[] = [];
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(exe, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      resolve({ ok: false, output: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => chunks.push(chunk));
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => chunks.push(chunk));
+    let settled = false;
+    const finish = (ok: boolean, extra?: string) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, output: [chunks.join(""), extra].filter(Boolean).join("\n") });
+    };
+    child.on("error", (error) => finish(false, error.message));
+    child.on("close", (code) => finish(code === 0));
+  });
+}
+
+/**
+ * Installs the services of a local app. Services live in their own folders and do not depend on each other, so
+ * installs with different programs (npm and pip, say) run at the same time and the whole install takes about as
+ * long as the slowest one (#885). Installs with the same program still run one after the other: two npm runs can
+ * write the same workspace root and cache. The first failure, in plan order, is reported once every install ended.
+ */
+async function installLocalServices(
+  projectDir: string,
+  plan: Array<{ dir: string; install: string }>,
+  defaultInstall: string,
+  projectName: string,
+  options: { progressIntervalMs: number },
+): Promise<void> {
+  const queues = new Map<
+    string,
+    Array<{ dir: string; label: string; exe: string; args: string[] }>
+  >();
+  for (const service of plan) {
+    // npm falls back to the default language's package manager when it is missing; the others
+    // run exactly as the generator printed them.
+    const words = splitCommand(service.install);
+    const wanted = words[0] ?? "npm";
+    const program =
+      wanted === "npm" && !findOnPath("npm") ? (defaultInstall.split(" ")[0] ?? "npm") : wanted;
+    const label = [program, ...words.slice(1)].join(" ");
+    // On Windows npm and friends are .cmd files, which Node cannot start directly, so cmd.exe runs them. The
+    // program and its arguments come from the generators, never from anything a person typed, and no shell
+    // option is involved.
+    const [exe, args] = isWindows()
+      ? (["cmd.exe", ["/d", "/s", "/c", program, ...words.slice(1)]] as const)
+      : ([program, words.slice(1)] as const);
+    const queue = queues.get(program) ?? [];
+    queue.push({ dir: service.dir, label, exe, args: [...args] });
+    queues.set(program, queue);
+  }
+
+  const running = new Set<string>();
+  const started = Date.now();
+  const ticker = setInterval(() => {
+    if (running.size === 0) return;
+    const seconds = Math.round((Date.now() - started) / 1000);
+    console.log(
+      chalk.gray(
+        `  still installing ${[...running].sort((a, b) => a.localeCompare(b)).join(", ")} (${seconds}s)`,
+      ),
+    );
+  }, options.progressIntervalMs);
+  ticker.unref?.();
+
+  const results = new Map<string, LocalInstallRun>();
+  try {
+    await Promise.all(
+      [...queues.values()].map(async (queue) => {
+        for (const { dir, label, exe, args } of queue) {
+          process.stdout.write(`  Installing ${dir} (${label})...\n`);
+          running.add(dir);
+          const run = await runInstall(exe, args, join(projectDir, dir));
+          running.delete(dir);
+          results.set(dir, { dir, label, ...run });
+          console.log(`  ${dir}: ${run.ok ? chalk.green("done") : chalk.red("failed")}`);
+          if (!run.ok) return;
+        }
+      }),
+    );
+  } finally {
+    clearInterval(ticker);
+  }
+
+  const failed = plan.map(({ dir }) => results.get(dir)).find((run) => run && !run.ok);
+  if (!failed) return;
+  const tail = commandFailureTail(failed.output);
+  if (tail) console.log(tail);
+  throw new FliskError(
+    `"${failed.label}" did not finish in ${failed.dir}.`,
+    installFailureSuggestions(failed.label, tail, projectName, failed.dir),
+  );
+}
+
 /**
  * Installs what the generators wrote. A local app installs each service with its own command
  * (npm, pip, go, cargo); a Docker project installs all services through the shared installer.
@@ -370,45 +487,20 @@ export async function installServices(
   projectDir: string,
   answers: CreateAnswers,
   services: GeneratedService[],
+  options: { progressIntervalMs?: number } = {},
 ): Promise<void> {
   const defaultInstall = getBackendLanguage(DEFAULT_BACKEND_LANGUAGE).installHint;
 
   if (answers.runtime === "local") {
-    // npm falls back to the default language's package manager when it is missing; the others
-    // run exactly as the generator printed them.
-    for (const service of localInstallPlan(services)) {
-      const words = splitCommand(service.install);
-      const wanted = words[0] ?? "npm";
-      const program =
-        wanted === "npm" && !findOnPath("npm") ? (defaultInstall.split(" ")[0] ?? "npm") : wanted;
-      const label = [program, ...words.slice(1)].join(" ");
-      process.stdout.write(`  Installing ${service.dir} (${label})... `);
-      // On Windows npm and friends are .cmd files, which Node cannot start directly, so cmd.exe runs them. The
-      // program and its arguments come from the generators, never from anything a person typed, and no shell
-      // option is involved.
-      const [exe, args] = isWindows()
-        ? (["cmd.exe", ["/d", "/s", "/c", program, ...words.slice(1)]] as const)
-        : ([program, words.slice(1)] as const);
-      const run = spawnSync(exe, args, {
-        cwd: join(projectDir, service.dir),
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      if (run.error || run.status !== 0) {
-        console.log(chalk.red("failed"));
-        const output = [run.stdout, run.stderr, run.error?.message]
-          .filter(Boolean)
-          .map(String)
-          .join("\n");
-        const tail = commandFailureTail(output);
-        if (tail) console.log(tail);
-        throw new FliskError(
-          `"${label}" did not finish in ${service.dir}.`,
-          installFailureSuggestions(label, tail, answers.name, service.dir),
-        );
-      }
-      console.log(chalk.green("done"));
-    }
+    await installLocalServices(
+      projectDir,
+      localInstallPlan(services),
+      defaultInstall,
+      answers.name,
+      {
+        progressIntervalMs: options.progressIntervalMs ?? INSTALL_PROGRESS_INTERVAL_MS,
+      },
+    );
     return;
   }
 

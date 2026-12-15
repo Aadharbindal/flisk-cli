@@ -69,7 +69,9 @@ export declare function resolveStartIntent(answers: CreateAnswers, interactive: 
  * Installs what the generators wrote. A local app installs each service with its own command
  * (npm, pip, go, cargo); a Docker project installs all services through the shared installer.
  */
-export declare function installServices(projectDir: string, answers: CreateAnswers, services: GeneratedService[]): Promise<void>;
+export declare function installServices(projectDir: string, answers: CreateAnswers, services: GeneratedService[], options?: {
+    progressIntervalMs?: number;
+}): Promise<void>;
 /**
  * Starts the written project: `flisk up <stack>` for a Docker project, `flisk up` for a local one,
  * after printing where to open it. Under `--json` the child's output goes to stderr so the

@@ -12,6 +12,8 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { join: joinPath } = await import("node:path");
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
   return {
     ...actual,
     spawnSync: ((command: string, args: readonly string[] | unknown, options: unknown) => {
@@ -33,6 +35,24 @@ vi.mock("node:child_process", async (importOriginal) => {
       }
       return { status: 0, stdout: "", stderr: "" };
     }) as typeof actual.spawnSync,
+    // Local service installs run through spawn, several at once (#885): fail the same command the same way.
+    spawn: ((command: string, args: readonly string[] | unknown) => {
+      const words = Array.isArray(args) ? args.map(String) : [];
+      const isFailing =
+        failingInstall.command !== "" &&
+        (command === failingInstall.command || words.includes(failingInstall.command));
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+      setImmediate(() => {
+        if (isFailing) child.stderr.write(failingInstall.output);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", isFailing ? 1 : 0);
+      });
+      return child;
+    }) as unknown as typeof actual.spawn,
   };
 });
 

@@ -4,6 +4,7 @@ Notable changes to the `flisk` CLI. Versions match [npm](https://www.npmjs.com/p
 
 ## Unreleased
 
+- `flisk networks` now starts one `docker` process per run, however many services the project has. It used to run one `docker ps` to check the daemon, one to scan Traefik domains, and one per service whose HTTP probe got no reply. Now a single `docker ps` listing of names and labels answers all three. The HTTP probes run at most 8 at a time instead of all at once. Running/stopped results are unchanged (#871).
 - `flisk stack --resources` now checks that every selected `service.json` can be written before it changes any, so a read-only manifest fails the command with a clear error instead of leaving earlier resources updated behind an `INTERNAL` error (#801).
 - `flisk stack` now rejects `--list` combined with a stack name or `--resources` instead of silently dropping them and printing a listing (#802).
 - An extra positional argument in text mode, for example `flisk version extra` or `flisk doctor extra`, now prints the styled error with a suggestions block pointing at the command's `--help`, like an unknown command or option, instead of the bare `error: too many arguments...` line. Exit code 2 and the `--json` USAGE envelope are unchanged (#468).

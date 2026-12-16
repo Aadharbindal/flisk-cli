@@ -1053,4 +1053,92 @@ describe("networksCommand and helpers", () => {
       });
     });
   });
+
+  describe("probe cost with many services (#871)", () => {
+    const twentyServices = Array.from({ length: 20 }, (_, index) => ({
+      name: `svc-${index}`,
+      appType: "backend",
+      stack: "core",
+      port: 4000 + index,
+    }));
+
+    /** Every `docker` process the run started, through spawn or execFileSync. */
+    function dockerCalls(): string[][] {
+      const spawned = vi.mocked(childProcess.spawn).mock.calls;
+      const synced = vi.mocked(childProcess.execFileSync).mock.calls;
+      return [...spawned, ...synced]
+        .filter(([command]) => /docker(?:\.exe)?$/i.test(String(command)))
+        .map(([, args]) => (Array.isArray(args) ? args.map(String) : []));
+    }
+
+    /** Docker answers with the given running containers; every HTTP probe fails, so each service needs the container check. */
+    function dockerWithContainers(names: string[]): void {
+      vi.mocked(childProcess.spawn).mockImplementation(() =>
+        createMockChildProcess({ stdout: names.map((name) => `${name}\t`).join("\n") }),
+      );
+      vi.mocked(childProcess.execFileSync).mockReturnValue("");
+      vi.mocked(globalThis.fetch).mockRejectedValue(new Error("fetch failed"));
+    }
+
+    it("starts at most one docker process, whatever the number of services", async () => {
+      setupProject("acme", twentyServices);
+      dockerWithContainers(["acme-svc-5-1", "acme-svc-7-1"]);
+      const lines = captureLogLines();
+
+      await networksCommand.parseAsync(["node", "flisk", "--json"], { from: "node" });
+
+      expect(dockerCalls()).toHaveLength(1);
+      expectNoCurlSpawn();
+      // The one listing still decides each service, as the per-service `docker ps --filter name=` did.
+      const services = parseEnvelope(lines.join("\n")).data.services as Array<{
+        name: string;
+        status: string;
+      }>;
+      const running = services.filter((s) => s.status === "running").map((s) => s.name);
+      expect(running.sort((a, b) => a.localeCompare(b))).toEqual(["svc-5", "svc-7"]);
+      expect(services).toHaveLength(20);
+    });
+
+    it("runs at most 8 HTTP probes at the same time", async () => {
+      setupProject("acme", twentyServices);
+      vi.mocked(childProcess.spawn).mockImplementation(() =>
+        createMockChildProcess({ stdout: "" }),
+      );
+      let inFlight = 0;
+      let mostInFlight = 0;
+      vi.mocked(globalThis.fetch).mockImplementation(async () => {
+        inFlight += 1;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return new Response(null, { status: 200 });
+      });
+      captureLogLines();
+
+      await networksCommand.parseAsync(["node", "flisk", "--json"], { from: "node" });
+
+      expect(vi.mocked(globalThis.fetch)).toHaveBeenCalledTimes(20);
+      expect(mostInFlight).toBeLessThanOrEqual(8);
+      expect(mostInFlight).toBeGreaterThan(1);
+    });
+
+    it("reads the Traefik domains from the same docker listing", async () => {
+      // The default project name sends determineDefaultDomain to the Traefik labels.
+      setupProject("flisk-project", twentyServices.slice(0, 3));
+      vi.mocked(childProcess.spawn).mockImplementation(() =>
+        createMockChildProcess({
+          stdout:
+            "shop-web-1\ttraefik.enable=true,traefik.http.routers.web.rule=Host(`shop.localhost`)\n",
+        }),
+      );
+      vi.mocked(childProcess.execFileSync).mockReturnValue("");
+      const lines = captureLogLines();
+
+      await networksCommand.parseAsync(["node", "flisk", "--json"], { from: "node" });
+
+      expect(dockerCalls()).toHaveLength(1);
+      const services = parseEnvelope(lines.join("\n")).data.services as Array<{ url: string }>;
+      expect(services[0]?.url).toContain("shop.localhost");
+    });
+  });
 });

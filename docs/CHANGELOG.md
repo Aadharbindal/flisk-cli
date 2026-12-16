@@ -4,6 +4,7 @@ Notable changes to the `flisk` CLI. Versions match [npm](https://www.npmjs.com/p
 
 ## Unreleased
 
+- `flisk doctor` no longer lists warnings under `Fix first`. Only blocking failures go there; a warning's command (for example the low-disk cleanup) is listed under its own `Warnings` heading. A run whose only findings are warnings now ends with a yellow `⚠ Doctor passed with 1 warning.` instead of a green `✓ Doctor passed.`, so the text no longer contradicts itself. `ready`, the exit code and the JSON `fixFirst` list are unchanged (#126).
 - `flisk up` no longer retries a container whose `docker run` fails the same way every time. When the host port is already taken, a bind mount source is missing, or the image cannot be pulled (exit code 125), the service gives up on the first attempt instead of restarting 8 times over about 40 seconds. For a taken port, the failure names the port and the container that holds it, and for a Flisk container also its project, with one thing to do (`run flisk down in that project, or set a free port in service.json`) instead of `kept exiting` (#530).
 - `flisk stack --resources` now checks that every selected `service.json` can be written before it changes any, so a read-only manifest fails the command with a clear error instead of leaving earlier resources updated behind an `INTERNAL` error (#801).
 - `flisk stack` now rejects `--list` combined with a stack name or `--resources` instead of silently dropping them and printing a listing (#802).

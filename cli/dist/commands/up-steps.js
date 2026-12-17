@@ -62,6 +62,7 @@ import { appendHealthPath, isRoutableService, isRoutedBringYourOwn, isWebUiBring
 import { discoverResourcesStrict, discoverResourcesWithProblems, discoverStacks, getResourcesForStack, skippedServiceFiles, stackExists, warnAboutSkippedFiles, } from "../utils/services.js";
 import { databaseResourceNames, evaluateSharedPlatformPostgres, namesSharedPlatformPostgres, } from "../utils/shared-platform-postgres.js";
 import { buildSmokePlans, formatSmokeFailure, runSmokePlans, safeSmokeDeps, } from "../utils/smoke.js";
+import { removeStaleProjectImages } from "../utils/stale-projects.js";
 import { explainFailures, machineProblemFixes, withLoggedReasons } from "../utils/startup-fixes.js";
 import { buildStartupReport, isStartupStalled } from "../utils/startup-report.js";
 import { formatFailureDetail, formatStartupReport } from "../utils/startup-report-format.js";
@@ -77,7 +78,7 @@ import { cloneForUp, isGitRepoArg } from "../utils/up-from-git.js";
 import { attachedUpInCiWarning, portConflictHints, upFailureHints } from "../utils/up-hints.js";
 import { findUnknownServices, resolveOnlySelection } from "../utils/up-only.js";
 import { createUpProgressReporter, fetchWithProgress, shouldRedrawUpProgress, } from "../utils/up-progress.js";
-import { evaluateTiltReadiness, getDisabledHealthResourceNames, getOptionalHealthResourceNames, healthProbeCannotRun, tiltGetUiResources, tiltResourceLogs, waitForTiltResourcesReady, withHealthProbeDetails, } from "../utils/up-readiness.js";
+import { evaluateTiltReadiness, getDisabledHealthResourceNames, getOptionalHealthResourceNames, healthProbeCannotRun, nativeReadyTimeoutMs, tiltGetUiResources, tiltResourceLogs, waitForTiltResourcesReady, withHealthProbeDetails, } from "../utils/up-readiness.js";
 import { serviceTimings } from "../utils/up-timings.js";
 import { defaultUpWaitDeps, failedWaitMessages, fetchUnhealthyReport, formatUnhealthyLogTails, parseWaitTimeout, unhealthyLogTails, upAndWait, withServiceHealthReport, withUnhealthyLogs, } from "../utils/up-wait.js";
 import { unhealthyWaitServiceNames, upWaitServiceHealth, } from "../utils/up-wait-health.js";
@@ -990,6 +991,15 @@ async function upCloneDeclaredRepos(run) {
     }
 }
 /**
+ * The local-process ready timeout for this run (#809): an explicit `--wait-timeout` wins, then
+ * FLISK_UP_READY_TIMEOUT_MS when it is set to a valid value. Undefined otherwise, so the supervisor keeps
+ * its 60s default instead of inheriting the container path's 15 minutes.
+ */
+function readyTimeoutForNativeRun(options) {
+    const parsed = typeof options.waitTimeout !== "undefined" ? parseWaitTimeout(options.waitTimeout) : undefined;
+    return nativeReadyTimeoutMs(parsed?.ok ? parsed.seconds * 1000 : undefined, process.env.FLISK_UP_READY_TIMEOUT_MS);
+}
+/**
  * A plain Node repo with no project root, service.json, Compose, or Tiltfile: infer one service from package.json.
  * Inference is skipped when a stack name, --only, --env-file or --profile is given.
  */
@@ -1018,6 +1028,7 @@ async function upInferredNodeProject(run) {
             quiet: run.options.quiet,
             force: run.options.force,
             emit: run.emit,
+            readyTimeoutMs: readyTimeoutForNativeRun(run.options),
             inferred: { command: inferredProject.command, script: inferredProject.script },
         });
         run.didFinish = true;
@@ -1097,6 +1108,7 @@ async function upNativeRun(run) {
             quiet: run.options.quiet,
             force: run.options.force,
             emit: run.emit,
+            readyTimeoutMs: readyTimeoutForNativeRun(run.options),
         });
         run.didFinish = true;
     }
@@ -1164,6 +1176,11 @@ async function upDockerMaintenance(run) {
     const tilt = await pruneSupersededTiltImages(1);
     if (tilt.removed.length > 0 && !run.options.quiet) {
         console.log(chalk.gray(`Removed ${tilt.removed.length} superseded tilt-* image(s) (up to ${(tilt.removedBytes / 1e9).toFixed(1)} GB).`));
+    }
+    // A deleted project folder leaves its images behind: nothing else runs `flisk down` for it.
+    const orphaned = removeStaleProjectImages();
+    if (orphaned.length > 0 && !run.options.quiet) {
+        console.log(chalk.gray(`Removed ${orphaned.length} image(s) of projects whose folders are gone.`));
     }
     const cache = await enforceBuildCacheCeiling();
     if (cache.pruned && !run.options.quiet) {

@@ -4,6 +4,7 @@ Notable changes to the `flisk` CLI. Versions match [npm](https://www.npmjs.com/p
 
 ## Unreleased
 
+- A quoted `.env` value can now span lines, as in Compose: a PEM private key, a certificate or pretty-printed JSON reaches `flisk run` and `flisk up` with its newlines, instead of `flisk run` passing only the first line with a stray leading quote. Both commands read the env file through the same parser. A quote that is never closed stops the command with the file and line (`.env:12: KEY opens a " quote that is never closed`) instead of passing a truncated value on (#998).
 - A freshly scaffolded service now passes its own `bun run typecheck`. The generated `tsconfig.test.json` lists `"types": ["node", "bun"]`, so the scaffolded test file's `bun:test` import resolves instead of failing with `Cannot find module 'bun:test'` on untouched code (#1004).
 - `flisk doctor` no longer lists warnings under `Fix first`. Only blocking failures go there; a warning's command (for example the low-disk cleanup) is listed under its own `Warnings` heading. A run whose only findings are warnings now ends with a yellow `⚠ Doctor passed with 1 warning.` instead of a green `✓ Doctor passed.`, so the text no longer contradicts itself. `ready`, the exit code and the JSON `fixFirst` list are unchanged (#126).
 - Bash and PowerShell completion look up the stacks and resources only when the positional or `--stack`/`--only` value needs them, so completing a command or flag name no longer starts `flisk` (#892).

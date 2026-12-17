@@ -84,48 +84,60 @@ function generatedValue(name, password, projectRoot) {
     }
     return REQUIRED_ENV_VARS.find((v) => v.name === name)?.default ?? "";
 }
+/** The index of the quote that closes a value opened by `value[0]`, or -1 when it is still open. */
+function closingQuoteIndex(value) {
+    const quote = value[0];
+    let escaped = false;
+    for (let index = 1; index < value.length; index += 1) {
+        const char = value[index];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (char === "\\") {
+            escaped = true;
+            continue;
+        }
+        if (char === quote)
+            return index;
+    }
+    return -1;
+}
 function parseEnvValue(raw) {
     const value = raw.trim();
     const quote = value[0];
     if (quote === '"' || quote === "'") {
-        let escaped = false;
-        for (let index = 1; index < value.length; index += 1) {
-            const char = value[index];
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (char === "\\") {
-                escaped = true;
-                continue;
-            }
-            if (char === quote) {
-                const quoted = value.slice(1, index);
-                if (quote === '"') {
-                    const escapes = {
-                        n: "\n",
-                        r: "\r",
-                        t: "\t",
-                        '"': '"',
-                        "\\": "\\",
-                        $: "$",
-                    };
-                    return quoted.replace(/\\([nrt"\\$])/g, (_match, escapedChar) => escapes[escapedChar] ?? escapedChar);
-                }
-                return quoted.replace(/\\'/g, "'");
-            }
-        }
-        return value;
+        const index = closingQuoteIndex(value);
+        if (index === -1)
+            return value;
+        const quoted = value.slice(1, index);
+        if (quote === "'")
+            return quoted.replace(/\\'/g, "'");
+        const escapes = {
+            n: "\n",
+            r: "\r",
+            t: "\t",
+            '"': '"',
+            "\\": "\\",
+            $: "$",
+        };
+        return quoted.replace(/\\([nrt"\\$])/g, (_match, escapedChar) => escapes[escapedChar] ?? escapedChar);
     }
     const commentIndex = raw.search(/\s#/);
     return (commentIndex === -1 ? raw : raw.slice(0, commentIndex)).trim();
 }
-/** Parses the Compose-compatible subset used by Flisk for project environment files. */
-export function parseEnv(content) {
-    const result = new Map();
+/**
+ * Parses the Compose-compatible subset used by Flisk for project environment files, and lists the quoted values
+ * left open. A quoted value may span lines, as in Compose: a PEM key, a certificate or pretty-printed JSON keeps its
+ * newlines (#998). An open quote that never closes keeps the old reading of its first line, and is reported.
+ */
+export function parseEnvWithProblems(content) {
+    const values = new Map();
+    const problems = [];
     const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
-    for (const rawLine of normalized.split(/\r?\n/)) {
-        const line = rawLine.trim();
+    const lines = normalized.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index].trim();
         if (!line || line.startsWith("#"))
             continue;
         const assignment = line.startsWith("export ") ? line.slice("export ".length).trim() : line;
@@ -135,9 +147,32 @@ export function parseEnv(content) {
         const name = assignment.slice(0, equals).trim();
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
             continue;
-        result.set(name, parseEnvValue(assignment.slice(equals + 1)));
+        let raw = assignment.slice(equals + 1);
+        const opened = raw.trim();
+        const quote = opened[0];
+        if ((quote === '"' || quote === "'") && closingQuoteIndex(opened) === -1) {
+            // The value goes on: join the next lines as they are (their indentation is part of it) until the quote closes.
+            let joined = raw;
+            let end = index;
+            while (end + 1 < lines.length && closingQuoteIndex(joined.trim()) === -1) {
+                end += 1;
+                joined += `\n${lines[end]}`;
+            }
+            if (closingQuoteIndex(joined.trim()) === -1) {
+                problems.push({ line: index + 1, name, quote });
+            }
+            else {
+                raw = joined;
+                index = end;
+            }
+        }
+        values.set(name, parseEnvValue(raw));
     }
-    return result;
+    return { values, problems };
+}
+/** Parses the Compose-compatible subset used by Flisk for project environment files. */
+export function parseEnv(content) {
+    return parseEnvWithProblems(content).values;
 }
 function describe(envVar) {
     const lines = [`# ${envVar.description}`];

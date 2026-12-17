@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { COMPLETED_ENV_VARS, parseEnv } from "./env-validator.js";
+import { COMPLETED_ENV_VARS, parseEnv, parseEnvWithProblems } from "./env-validator.js";
 import { FliskError } from "./errors.js";
 /**
  * The environment variable the engine reads the env file of the run from. The CLI resolves the
@@ -109,7 +109,17 @@ export function readEnvFileValues(path) {
     catch (error) {
         throw new EnvFileError("ENV_FILE_INVALID", `Could not read env file ${path}: ${error instanceof Error ? error.message : String(error)}`, ["Check the permissions of the env file"]);
     }
-    return parseEnv(content);
+    // `flisk run` and `flisk up` both read the env file here, so a multiline value reaches them the same way (#998), and
+    // a quote that never closes stops both with its line instead of passing a truncated secret on.
+    const { values, problems } = parseEnvWithProblems(content);
+    const [first] = problems;
+    if (first) {
+        throw new EnvFileError("ENV_FILE_INVALID", `${path}:${first.line}: ${first.name} opens a ${first.quote} quote that is never closed`, [
+            `Close the value with a matching ${first.quote}; a quoted value may span several lines`,
+            "A value that contains a quote character can be wrapped in the other quote",
+        ]);
+    }
+    return values;
 }
 /** The platform keys the file is missing, so the run would start without them. */
 export function missingRequiredEnvKeys(values) {

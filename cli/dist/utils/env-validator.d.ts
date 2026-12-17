@@ -21,6 +21,21 @@ export interface EnvKeyOptions {
  * instead of from a second list.
  */
 export declare const COMPLETED_ENV_VARS: string[];
+/** A quoted value whose closing quote never came: `line` is the 1-based line of its `NAME=`. */
+export interface EnvParseProblem {
+    line: number;
+    name: string;
+    quote: '"' | "'";
+}
+/**
+ * Parses the Compose-compatible subset used by Flisk for project environment files, and lists the quoted values
+ * left open. A quoted value may span lines, as in Compose: a PEM key, a certificate or pretty-printed JSON keeps its
+ * newlines (#998). An open quote that never closes keeps the old reading of its first line, and is reported.
+ */
+export declare function parseEnvWithProblems(content: string): {
+    values: Map<string, string>;
+    problems: EnvParseProblem[];
+};
 /** Parses the Compose-compatible subset used by Flisk for project environment files. */
 export declare function parseEnv(content: string): Map<string, string>;
 export declare function generateEnvFile(options?: EnvKeyOptions): string;

@@ -17,11 +17,13 @@ const diskWarning: CheckResult = {
   fix: DISK_CLEANUP_FIX,
 };
 const passing: CheckResult = { name: "Host Ports", didPass: true, message: "OK" };
-const dockerDown: CheckResult = {
-  name: "Container Runtime",
+// A blocking failure whose Fix first command comes from the check itself, so it is listed on every platform.
+// (Container Runtime has no command on Windows or WSL, so it cannot pin the section there.)
+const serviceCommands: CheckResult = {
+  name: "Service commands",
   didPass: false,
-  message: "Docker is not running",
-  fix: "open -a Docker",
+  message: "web: vite is not installed",
+  fix: "cd services/web && npm install",
 };
 
 const strip = (text: string) => stripVTControlCharacters(text);
@@ -50,14 +52,14 @@ describe("doctor with only warnings (#126)", () => {
   );
 
   it("keeps Fix first for blocking failures only, and moves warnings to their own list", () => {
-    const lines = render([dockerDown, passing, diskWarning]);
+    const lines = render([serviceCommands, passing, diskWarning]);
 
     const fixFirst = lines.indexOf("Fix first");
     const warnings = lines.indexOf("Warnings");
     expect(fixFirst).toBeGreaterThanOrEqual(0);
     expect(warnings).toBeGreaterThan(fixFirst);
     const fixFirstSection = lines.slice(fixFirst, warnings);
-    expect(fixFirstSection.some((line) => line.includes("Container Runtime"))).toBe(true);
+    expect(fixFirstSection.some((line) => line.includes("Service commands"))).toBe(true);
     expect(fixFirstSection.some((line) => line.includes("Disk Space"))).toBe(false);
   });
 
